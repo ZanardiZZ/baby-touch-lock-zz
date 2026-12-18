@@ -21,14 +21,15 @@
 package com.babytouchlock
 
 import android.accessibilityservice.AccessibilityService
-import android.annotation.SuppressLint
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.PixelFormat
-import android.graphics.Point
+import android.widget.FrameLayout
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -47,9 +48,7 @@ import androidx.core.content.ContextCompat
 /**
  * Core Accessibility Service providing touch and hardware key interception.
  *
- * Manages two overlay windows:
- * 1. Full-screen transparent barrier ([BabyTouchLockBackgroundView]) that blocks touches and system gestures.
- * 2. Floating unlock widget ([BabyTouchLockUnlockView]) with a four-digit PIN keypad.
+ * The full-screen touch barrier hosts the unlock controls in the same window.
  */
 class BabyTouchLockAccessibilityService : AccessibilityService() {
 
@@ -60,13 +59,7 @@ class BabyTouchLockAccessibilityService : AccessibilityService() {
     }
     private var windowManager: WindowManager? = null
 
-    // Window 1: Full-screen background barrier (blocks touch and edge navigation gestures)
     private var backgroundView: BabyTouchLockBackgroundView? = null
-    private var backgroundViewLayoutParams: WindowManager.LayoutParams? = null
-
-    // Window 2: Floating unlock widget with four-digit PIN keypad
-    private var unlockView: BabyTouchLockUnlockView? = null
-    private var unlockViewLayoutParams: WindowManager.LayoutParams? = null
 
     private val handler = Handler(Looper.getMainLooper())
 
@@ -195,7 +188,6 @@ class BabyTouchLockAccessibilityService : AccessibilityService() {
         } catch (_: Exception) {}
     }
 
-    @SuppressLint("InflateParams")
     private fun showLockWindows() {
         if (isLocked) return
         isLocked = true
@@ -210,82 +202,50 @@ class BabyTouchLockAccessibilityService : AccessibilityService() {
         handler.postDelayed({ collapseSystemUI() }, shortDelay)
         handler.postDelayed({ collapseSystemUI() }, longDelay)
 
-        // Calculate exact display bounds
-        val width: Int
-        val height: Int
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            width = bounds.width()
-            height = bounds.height()
-        } else {
-            val display = wm.defaultDisplay
-            val displaySize = Point()
-            @Suppress("DEPRECATION")
-            display.getRealSize(displaySize)
-            width = displaySize.x
-            height = displaySize.y
-        }
-
-        // ==========================================
-        // Window 1: Full-screen background barrier
-        // ==========================================
-        backgroundViewLayoutParams = WindowManager.LayoutParams(
-            width,
-            height,
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+            WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
                     WindowManager.LayoutParams.FLAG_FULLSCREEN or
                     WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON,
             PixelFormat.TRANSLUCENT
-        )
-
-        backgroundView = BabyTouchLockBackgroundView(this) {
-            collapseSystemUI()
-        }
-
-        // ==========================================
-        // Window 2: Floating unlock slider widget
-        // ==========================================
-        val inflater = LayoutInflater.from(this)
-        unlockView = inflater.inflate(R.layout.view_baby_touch_lock_unlock, null) as BabyTouchLockUnlockView
-        unlockView?.setOnUnlockConfirmedListener {
-            unlock()
-        }
-        unlockView?.resetToInitialState()
-
-        unlockViewLayoutParams = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                    WindowManager.LayoutParams.FLAG_FULLSCREEN or
-                    WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
         ).apply {
-            gravity = Gravity.BOTTOM or Gravity.END
-            x = resources.getDimensionPixelSize(R.dimen.floating_unlock_margin_x)
-            y = resources.getDimensionPixelSize(R.dimen.floating_unlock_margin_y)
+            // Cover the entire display, but keep the controls inside the safe area.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) setFitInsetsTypes(0)
         }
 
-        if (wm != null) {
-            try {
-                wm.addView(backgroundView, backgroundViewLayoutParams)
-                wm.addView(unlockView, unlockViewLayoutParams)
-                backgroundView?.requestApplyInsets()
-                Log.i(TAG, "lock windows added")
-            } catch (e: Exception) {
-                isLocked = false
-                BabyTouchLockTileService.updateTile(this, false)
-                Log.e(TAG, "could not add lock windows", e)
-                backgroundView = null
-                unlockView = null
-                backgroundViewLayoutParams = null
-                unlockViewLayoutParams = null
-                Toast.makeText(this, R.string.lock_failed_toast, Toast.LENGTH_LONG).show()
-            }
+        val barrier = BabyTouchLockBackgroundView(this) { collapseSystemUI() }
+        val controls = LayoutInflater.from(this).inflate(
+            R.layout.view_baby_touch_lock_unlock, barrier, false
+        ) as BabyTouchLockUnlockView
+        controls.setOnUnlockConfirmedListener { unlock() }
+        controls.resetToInitialState()
+        val layout = controls.layoutParams as FrameLayout.LayoutParams
+        layout.gravity = Gravity.BOTTOM or Gravity.END
+        barrier.addView(controls, layout)
+        ViewCompat.setOnApplyWindowInsetsListener(controls) { view, insets ->
+            val safe = insets.getInsetsIgnoringVisibility(
+                WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+            )
+            val x = resources.getDimensionPixelSize(R.dimen.floating_unlock_margin_x)
+            val y = resources.getDimensionPixelSize(R.dimen.floating_unlock_margin_y)
+            // Keep the original phone spacing when it already clears the system bars.
+            view.setPadding(maxOf(x, safe.left), safe.top, maxOf(x, safe.right), maxOf(y, safe.bottom))
+            insets
         }
+
+        try {
+            wm.addView(barrier, params)
+        } catch (e: Exception) {
+            isLocked = false
+            BabyTouchLockTileService.updateTile(this, false)
+            Log.e(TAG, "could not add lock window", e)
+            Toast.makeText(this, R.string.lock_failed_toast, Toast.LENGTH_LONG).show()
+            return
+        }
+        backgroundView = barrier
+        barrier.requestApplyInsets()
     }
 
     private fun hideLockWindows() {
@@ -293,23 +253,14 @@ class BabyTouchLockAccessibilityService : AccessibilityService() {
         isLocked = false
         BabyTouchLockTileService.updateTile(this, false)
 
-        val wm = windowManager
-        if (wm != null) {
-            if (unlockView != null) {
-                try {
-                    wm.removeView(unlockView)
-                } catch (_: Exception) {}
-                unlockView = null
-                unlockViewLayoutParams = null
-            }
-            if (backgroundView != null) {
-                try {
-                    wm.removeView(backgroundView)
-                } catch (_: Exception) {}
-                backgroundView = null
-                backgroundViewLayoutParams = null
+        backgroundView?.let { barrier ->
+            try {
+                windowManager?.removeView(barrier)
+            } catch (e: IllegalArgumentException) {
+                Log.w(TAG, "Lock window already detached", e)
             }
         }
+        backgroundView = null
 
         vibrateFeedback()
         Toast.makeText(applicationContext, R.string.unlocked_toast, Toast.LENGTH_SHORT).show()
@@ -317,37 +268,7 @@ class BabyTouchLockAccessibilityService : AccessibilityService() {
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        val wm = windowManager ?: return
-        val bg = backgroundView ?: return
-        val bgParams = backgroundViewLayoutParams ?: return
-
-        val width: Int
-        val height: Int
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val bounds = wm.currentWindowMetrics.bounds
-            width = bounds.width()
-            height = bounds.height()
-        } else {
-            val display = wm.defaultDisplay
-            val displaySize = Point()
-            @Suppress("DEPRECATION")
-            display.getRealSize(displaySize)
-            width = displaySize.x
-            height = displaySize.y
-        }
-
-        bgParams.width = width
-        bgParams.height = height
-
-        if (isLocked) {
-            try {
-                wm.updateViewLayout(bg, bgParams)
-                if (unlockView != null && unlockViewLayoutParams != null) {
-                    wm.updateViewLayout(unlockView, unlockViewLayoutParams)
-                }
-                bg.requestApplyInsets()
-            } catch (_: Exception) {}
-        }
+        backgroundView?.requestApplyInsets()
     }
 
     private fun wakeScreenUp() {
