@@ -1,0 +1,31 @@
+name: Tablet APK
+on:
+  push:
+    branches: [fix/tablet-pin-overlay]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Build separate tablet test installation
+        run: |
+          sed -i 's/applicationId = "com.babytouchlock.pin"/applicationId = "com.babytouchlock.pin.tablet"/' app/build.gradle.kts
+          sed -i 's/\(<string name="app_name">[^<]*\)/\1 Tablet/' app/src/main/res/values*/strings.xml
+          bash gradlew :app:assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk BabyLock-Tablet.apk
+          "$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)/apksigner" verify BabyLock-Tablet.apk
+          sha256sum BabyLock-Tablet.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: BabyLock-Tablet
+          path: BabyLock-Tablet.apk
+          if-no-files-found: error
